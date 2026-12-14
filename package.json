@@ -1,0 +1,11 @@
+{
+  "name": "kruggar",
+  "private": true,
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "db:migrate": "cd services/core && python -m alembic upgrade head",
+    "db:migrate:status": "cd services/core && python -m alembic current",
+    "core:test": "cd services/core && python -m pytest -q",
+    "core:serve": "cd services/core && python -m uvicorn kruggar.main:create_app --factory --host 0.0.0.0 --port 8000"
+  }
+}
