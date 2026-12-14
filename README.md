@@ -22,7 +22,7 @@ What works (`services/core`) and is covered by the test suite:
 * Encrypted long-term memory: model tools (`memory_save`, `memory_search`, `memory_forget`) plus a user CRUD API, with relevant memories injected into context.
 * Audit log; per-user settings (timezone, model, auto-approved category-2 tools).
 
-Not built yet: web UI (1.2), workers/WebSocket streaming (1.3), voice (1.4), reminders (1.5),
+Not built yet: workers/WebSocket streaming (1.3), voice (1.4), reminders (1.5),
 Google (Phase 2), device agents (Phases 3+).
 
 ## Core service
@@ -46,6 +46,23 @@ API overview (`/docs` serves the OpenAPI UI):
 `POST/GET /v1/conversations` · `POST /v1/conversations/{id}/messages` · `GET /v1/tasks[/{id}]` ·
 `POST /v1/tasks/{id}/cancel` · `GET /v1/confirmations` · `POST /v1/confirmations/{id}/decision` ·
 `GET/POST/DELETE /v1/memories` · `GET /v1/audit` · `GET /v1/tools`
+
+## Control Center web (`apps/web`, slice 1.2)
+
+Next.js 16 app: sign-in/register, chat with inline approval cards (password step-up for critical
+steps), task timeline, approvals, memory manager, audit log.
+
+```bash
+pnpm install
+pnpm core:serve          # core on :8000
+pnpm web:dev             # http://localhost:3000  (or: pnpm web:build && pnpm web:start)
+```
+
+The browser never holds core tokens. `/api/auth/*` route handlers call core and keep the access and
+refresh tokens in httpOnly cookies (refresh scoped to `/api/auth`); `/api/core/*` forwards to core's
+`/v1` with the access token attached. On a 401 the browser refreshes through one shared request, because
+core treats a reused refresh token as theft and revokes every session. Point the app at another core
+with `KRUGGAR_CORE_URL` (see `apps/web/.env.example`).
 
 ## Adding a tool
 

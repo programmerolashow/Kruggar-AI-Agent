@@ -1,4 +1,4 @@
-# Kruggar: Remaining Work (updated 2026-12-13)
+# Kruggar: Remaining Work (updated 2026-12-14)
 
 ## Where things stand
 - **Phase 1 slice 1.1 (core API) is built.** 25 tests pass locally.
@@ -21,6 +21,16 @@
 - Staging Neon has **not** been migrated to 0003 yet.
 - The OpenAI credits blocker below no longer applies.
 
+## Update 2026-12-14: slice 1.2 (web Control Center) built
+- `apps/web` (Next.js 16): sign-in/register, chat with inline approval cards, task timeline, approvals, memory manager, audit log.
+- Tokens live in httpOnly cookies behind `/api/auth/*`; `/api/core/*` forwards to core. Refresh is single-flight in the browser (core revokes all sessions when a refresh token is reused).
+- Staging Neon is at `0003_default_model_gemini` (head); `alembic current` checked 2026-12-14.
+- Walked against core + staging Neon with screenshots: register, chat → `memory_save` (verified), task timeline, memory list, forget → approval card → approve → resumed and deleted, approvals history, audit trail, sign out, wrong-password error, sign in.
+- **Not walked: password step-up.** No risk-3 (critical) tool exists yet, so the step-up card path is untested in a browser.
+- `next dev` crashes on this Windows machine (Turbopack can't spawn its CSS worker, `0xc0000142`); the walk used `pnpm web:build && pnpm web:start`.
+- Gemini is slow and flaky from here: turns took 20s to 3 minutes, and one returned 503. Slice 1.3 (workers + streaming) is what fixes the UX of long turns.
+- Confirmation summaries from core are raw tool calls (`memory_forget({"memory_id": ...})`). Core should write a human sentence; small core change.
+
 ## Blocker (you, superseded by the Gemini switch)
 - **The OpenAI account has no credits.** Every model returns `429 You have no credits remaining`. Add credits at platform.openai.com/settings/organization/billing.
   - Alternative: Neon AI Gateway (the project is on aws-us-east-2, which is supported). That needs a provider adapter.
@@ -31,6 +41,6 @@
    `cd services/core && .venv/Scripts/python scripts/smoke_staging.py`
    - Expected results: a reply to "are you there"; `memory_save` succeeded with verified=true; `memory_forget` pauses for confirmation, then gets deleted after approval.
 2. **Commit** on a feature branch. Never commit `.env`.
-3. **Slice 1.2:** web Control Center (Next.js): sign-in, chat, task timeline, confirmation cards, memory manager, audit view.
+3. ~~Slice 1.2: web Control Center~~ done (see above). Follow-ups: human-readable confirmation summaries in core; walk step-up once a critical tool exists.
 4. **Then follow `docs/ROADMAP.md`:** 1.3 Redis workers and WebSocket, 1.4 voice, 1.5 reminders, Phase 2 Google.
 5. **Choose where core will be hosted** so staging checks can run there instead of on this machine.
