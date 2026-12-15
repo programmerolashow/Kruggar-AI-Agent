@@ -48,9 +48,9 @@ class Tool(ABC):
     # Capability/grant keys, e.g. "google.calendar.write" or "device.desktop.app.launch".
     requires: ClassVar[tuple[str, ...]] = ()
 
-    def describe(self, args: BaseModel) -> str:
-        """Human-readable summary shown on confirmation cards."""
-        return f"{self.name}({args.model_dump_json()})"
+    async def describe(self, ctx: ToolContext, args: BaseModel) -> str:
+        """One plain sentence shown on confirmation cards. Override it in any tool that can need confirmation."""
+        return f"Run {self.name.replace('_', ' ')}"
 
     @abstractmethod
     async def run(self, ctx: ToolContext, args: BaseModel) -> ToolResult: ...

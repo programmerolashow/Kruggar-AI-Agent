@@ -235,7 +235,7 @@ class Orchestrator:
                     user_id=task.user_id,
                     task_id=task.id,
                     step_id=step.id,
-                    summary=tool.describe(args),
+                    summary=await tool.describe(ctx, args),
                     status=ConfirmationStatus.PENDING,
                     requires_step_up=tool.risk >= RiskLevel.CRITICAL,
                     expires_at=utcnow() + CONFIRMATION_TTL,
