@@ -41,6 +41,6 @@
    `cd services/core && .venv/Scripts/python scripts/smoke_staging.py`
    - Expected results: a reply to "are you there"; `memory_save` succeeded with verified=true; `memory_forget` pauses for confirmation, then gets deleted after approval.
 2. **Commit** on a feature branch. Never commit `.env`.
-3. ~~Slice 1.2: web Control Center~~ done (see above). Follow-ups: human-readable confirmation summaries in core; walk step-up once a critical tool exists.
+3. ~~Slice 1.2: web Control Center~~ done (see above). Follow-ups: ~~human-readable confirmation summaries in core~~ done 2026-12-15; walk step-up once a critical tool exists.
 4. **Then follow `docs/ROADMAP.md`:** 1.3 Redis workers and WebSocket, 1.4 voice, 1.5 reminders, Phase 2 Google.
 5. **Choose where core will be hosted** so staging checks can run there instead of on this machine.
