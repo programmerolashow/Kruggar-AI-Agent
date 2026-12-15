@@ -40,6 +40,7 @@ class Base(DeclarativeBase):
 
 
 class TaskStatus(enum.StrEnum):
+    QUEUED = "queued"  # waiting for a worker (new message or a decision to act on)
     UNDERSTANDING = "understanding"
     PLANNING = "planning"
     AWAITING_PERMISSION = "awaiting_permission"

@@ -1,4 +1,4 @@
-# Kruggar: Remaining Work (updated 2026-12-14)
+# Kruggar: Remaining Work (updated 2026-12-15)
 
 ## Where things stand
 - **Phase 1 slice 1.1 (core API) is built.** 25 tests pass locally.
@@ -31,6 +31,18 @@
 - Gemini is slow and flaky from here: turns took 20s to 3 minutes, and one returned 503. Slice 1.3 (workers + streaming) is what fixes the UX of long turns.
 - Confirmation summaries from core are raw tool calls (`memory_forget({"memory_id": ...})`). Core should write a human sentence; small core change.
 
+## Update 2026-12-15: slice 1.3 (workers + live events) built
+- Redis in `docker-compose.yml` (`pnpm infra:up`); `KRUGGAR_REDIS_URL=redis://127.0.0.1:6379/0` in core `.env`.
+- Orchestrator split: `start_task` / `apply_decision` record; `drive` does the work and is safe to re-run. `kruggar/runner.py` dispatches inline (no Redis) or to arq (`kruggar/worker.py`).
+- Events (`kruggar/events.py`) publish only after commit; `/v1/ws` forwards them. Reply text streams from Gemini as `reply.delta`.
+- Migration `0004_task_status_queued` adds the `queued` status. **Staging Neon is at 0004** (checked 2026-12-15). The old CHECK was named `ck_tasks_ck_tasks_status` (naming convention applied twice in 0001); 0004 replaces it with `ck_tasks_status`.
+- Verified live against staging Neon + real Gemini: streaming reply, parallel tool calls over streaming (thought signatures OK), task finished while the API was killed, worker hard-killed mid-job then recovered by a new worker (~45s), browser walk (streaming bubble, Queued/Thinking status, Cancel aborts the job).
+- Tests: 47 (6 need Redis and skip without it).
+- Known follow-ups:
+  - The WS ticket sits in the URL, so uvicorn's access log records it. It lives 60s and is reusable within that; make it single-use (jti in Redis) or turn off access logs for `/v1/ws`.
+  - The Tasks and Approvals pages don't listen to events yet; only Chat does.
+  - Auth rate limiting is still in-process; move it to Redis now that Redis exists.
+
 ## Blocker (you, superseded by the Gemini switch)
 - **The OpenAI account has no credits.** Every model returns `429 You have no credits remaining`. Add credits at platform.openai.com/settings/organization/billing.
   - Alternative: Neon AI Gateway (the project is on aws-us-east-2, which is supported). That needs a provider adapter.
@@ -42,5 +54,5 @@
    - Expected results: a reply to "are you there"; `memory_save` succeeded with verified=true; `memory_forget` pauses for confirmation, then gets deleted after approval.
 2. **Commit** on a feature branch. Never commit `.env`.
 3. ~~Slice 1.2: web Control Center~~ done (see above). Follow-ups: ~~human-readable confirmation summaries in core~~ done 2026-12-15; walk step-up once a critical tool exists.
-4. **Then follow `docs/ROADMAP.md`:** 1.3 Redis workers and WebSocket, 1.4 voice, 1.5 reminders, Phase 2 Google.
+4. **Then follow `docs/ROADMAP.md`:** ~~1.3 Redis workers and WebSocket~~ done, 1.4 voice, 1.5 reminders, Phase 2 Google.
 5. **Choose where core will be hosted** so staging checks can run there instead of on this machine.

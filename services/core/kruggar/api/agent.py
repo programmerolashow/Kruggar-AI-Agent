@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kruggar.agent.orchestrator import DecisionError, TurnResult
+from kruggar.runner import CancelTimeout
 from kruggar.db import get_db
 from kruggar.deps import current_user
 from kruggar.models import Confirmation, Conversation, Message, Task, TaskStatus, TaskStep, User
@@ -70,8 +71,11 @@ async def list_messages(conversation_id: uuid.UUID, db: AsyncSession = Depends(g
 @router.post("/conversations/{conversation_id}/messages", response_model=TurnOut)
 async def send_message(conversation_id: uuid.UUID, body: SendMessageIn, request: Request,
                        db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Starts a task. Inline mode returns the finished turn; worker mode returns the queued task at
+    once (reply=null) and the outcome arrives as events on /v1/ws (or by polling the task)."""
     conv = await _owned(db, Conversation, conversation_id, user)
-    return _turn(await request.app.state.orchestrator.handle_user_message(db, conv, body.text))
+    task = await request.app.state.orchestrator.start_task(db, conv, body.text)
+    return _turn(await request.app.state.runner.run(db, task))
 
 
 @router.get("/tasks", response_model=list[TaskOut])
@@ -95,7 +99,10 @@ async def cancel_task(task_id: uuid.UUID, request: Request, db: AsyncSession = D
     task = await _owned(db, Task, task_id, user)
     if task.status in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, f"task already {task.status}")
-    await request.app.state.orchestrator.cancel(db, task)
+    try:
+        await request.app.state.runner.cancel(db, task)
+    except CancelTimeout:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the task is busy; try cancelling again")
     return task
 
 
@@ -124,7 +131,7 @@ async def decide(confirmation_id: uuid.UUID, body: DecisionIn, request: Request,
         except TokenError:
             step_up_ok = False
     try:
-        result = await request.app.state.orchestrator.decide(db, conf, body.approve, step_up_ok)
+        task = await request.app.state.orchestrator.apply_decision(db, conf, body.approve, step_up_ok)
     except DecisionError as e:
         raise HTTPException(e.status_code, str(e))
-    return _turn(result)
+    return _turn(await request.app.state.runner.run(db, task))

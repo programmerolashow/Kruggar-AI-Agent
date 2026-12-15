@@ -3,11 +3,28 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { Confirmation, Conversation, Message, Task, Turn } from "@/lib/types";
+import { useTaskEvents, type CoreEvent } from "@/lib/events";
+import { TERMINAL, type Confirmation, type Conversation, type Message, type Task, type TaskStatus, type Turn } from "@/lib/types";
 import { ConfirmationCard } from "@/components/ConfirmationCard";
 import { ErrorNote } from "@/components/ui";
 
 const ACTIVE_KEY = "kruggar.activeConversation";
+const POLL_MS = 2500;
+
+type LiveTask = { id: string; status: TaskStatus };
+
+const WORKING_LABEL: Partial<Record<TaskStatus, string>> = {
+  queued: "Queued…",
+  understanding: "Thinking…",
+  planning: "Thinking…",
+  executing: "Running a tool…",
+  verifying: "Checking the result…",
+};
+
+/** Still running with nothing asked of the user. */
+function isWorking(t: LiveTask | null): t is LiveTask {
+  return !!t && t.status in WORKING_LABEL;
+}
 
 export default function ChatPage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -21,7 +38,14 @@ export default function ChatPage() {
   // so a thread reload mid-send (e.g. when a new conversation becomes active) can't drop it.
   const [outgoing, setOutgoing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The conversation's latest task while it runs (core works on it in the background).
+  const [liveTask, setLiveTask] = useState<LiveTask | null>(null);
+  // Reply text streamed for the live task, shown until the stored message arrives.
+  const [streamed, setStreamed] = useState<{ taskId: string; text: string } | null>(null);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const loadConversations = useCallback(async () => {
     const list = await api<Conversation[]>("conversations");
@@ -36,10 +60,68 @@ export default function ChatPage() {
       api<Confirmation[]>("confirmations?status=pending"),
       api<Task[]>("tasks"),
     ]);
-    const taskIds = new Set(tasks.filter((t) => t.conversation_id === id).map((t) => t.id));
+    const mine = tasks.filter((t) => t.conversation_id === id); // newest first
+    const taskIds = new Set(mine.map((t) => t.id));
     setMessages(msgs);
     setPending(confs.filter((c) => taskIds.has(c.task_id)));
+    setLiveTask(mine[0] ? { id: mine[0].id, status: mine[0].status } : null);
+    if (!mine[0] || !(mine[0].status in WORKING_LABEL)) setStreamed(null);
   }, []);
+
+  /** Coalesces bursts of events (one commit can announce several rows) into one refetch. */
+  const reloadSoon = useCallback((id: string) => {
+    clearTimeout(reloadTimer.current);
+    reloadTimer.current = setTimeout(() => {
+      loadThread(id).catch(() => {});
+    }, 150);
+  }, [loadThread]);
+
+  const live = useTaskEvents((e: CoreEvent | { type: "connected" }) => {
+    if (e.type === "connected") {
+      if (activeId) reloadSoon(activeId);
+      return;
+    }
+    if (e.type === "task.updated") {
+      const t = e.task;
+      if (t.conversation_id !== activeId) {
+        if (TERMINAL.includes(t.status)) loadConversations().catch(() => {});
+        return;
+      }
+      setLiveTask((cur) => (!cur || cur.id === t.id || t.status === "queued" ? { id: t.id, status: t.status } : cur));
+      if (t.status !== "planning") setRetryNote(null);
+      if (!(t.status in WORKING_LABEL)) {
+        reloadSoon(t.conversation_id);
+        loadConversations().catch(() => {});
+        if (t.status === "failed" && t.error) setError(`Task failed: ${t.error}`);
+      }
+    } else if (e.type === "message.created") {
+      if (e.message.conversation_id !== activeId) return;
+      if (e.message.role === "assistant") setStreamed(null);
+      reloadSoon(activeId);
+    } else if (e.type === "confirmation.created") {
+      if (activeId) reloadSoon(activeId);
+    } else if (e.type === "reply.delta") {
+      if (e.conversation_id !== activeId) return;
+      setStreamed((cur) => ({ taskId: e.task_id, text: (cur?.taskId === e.task_id ? cur.text : "") + e.delta }));
+    } else if (e.type === "task.retrying") {
+      if (liveTask?.id === e.task_id) {
+        setStreamed(null);
+        setRetryNote(`The reasoning service hiccupped; retrying in ${e.delay_s}s (attempt ${e.attempt + 1}).`);
+      }
+    }
+  });
+
+  // Without the socket, poll the running task so the page still finishes the turn.
+  useEffect(() => {
+    if (live || !activeId || !isWorking(liveTask)) return;
+    const id = activeId;
+    const taskId = liveTask.id;
+    const timer = setInterval(async () => {
+      const t = await api<Task>(`tasks/${taskId}`).catch(() => null);
+      if (t && t.status !== liveTask.status) loadThread(id).catch(() => {});
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [live, activeId, liveTask, loadThread]);
 
   useEffect(() => {
     loadConversations()
@@ -64,11 +146,28 @@ export default function ChatPage() {
   useEffect(() => {
     // Block body: newer browsers return a Promise from scrollIntoView, which React would treat as a cleanup.
     bottom.current?.scrollIntoView({ block: "end" });
-  }, [messages, pending, sending, outgoing]);
+  }, [messages, pending, sending, outgoing, streamed, liveTask]);
 
   async function afterTurn(id: string, turn?: Turn) {
+    // With workers the turn comes back queued and finishes later (events or polling);
+    // inline it comes back finished. Either way, show what is stored now.
+    if (turn) setLiveTask({ id: turn.task.id, status: turn.task.status });
     await Promise.all([loadThread(id), loadConversations()]);
     if (turn?.task.status === "failed" && turn.task.error) setError(`Task failed: ${turn.task.error}`);
+  }
+
+  async function cancel() {
+    if (!liveTask || !activeId) return;
+    setCancelling(true);
+    try {
+      await api<Task>(`tasks/${liveTask.id}/cancel`, { method: "POST" });
+      setStreamed(null);
+      await loadThread(activeId);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "could not cancel");
+    } finally {
+      setCancelling(false);
+    }
   }
 
   async function send(e: React.FormEvent) {
@@ -87,6 +186,8 @@ export default function ChatPage() {
       }
       setOutgoing(body);
       setText("");
+      setStreamed(null);
+      setRetryNote(null);
       const turn = await api<Turn>(`conversations/${id}/messages`, { method: "POST", body: { text: body } });
       await afterTurn(id, turn);
     } catch (err) {
@@ -143,7 +244,24 @@ export default function ChatPage() {
               <ConfirmationCard confirmation={c} onDecided={(t) => activeId && afterTurn(activeId, t)} />
             </div>
           ))}
-          {sending && <p className="text-sm text-muted">Kruggar is working…</p>}
+          {streamed && isWorking(liveTask) && streamed.taskId === liveTask.id && (
+            <div className="max-w-xl">
+              <p className="whitespace-pre-wrap rounded-2xl bg-line/60 px-4 py-2 text-sm" data-testid="streaming-reply">
+                {streamed.text}<span className="ml-0.5 animate-pulse">▍</span>
+              </p>
+            </div>
+          )}
+          {(sending || isWorking(liveTask)) && (
+            <div className="flex items-center gap-3 text-sm text-muted" data-testid="task-status">
+              <span>{sending && !isWorking(liveTask) ? "Sending…" : WORKING_LABEL[liveTask!.status]}</span>
+              {isWorking(liveTask) && (
+                <button className="btn-ghost px-3 py-1 text-xs" onClick={cancel} disabled={cancelling}>
+                  {cancelling ? "Cancelling…" : "Cancel"}
+                </button>
+              )}
+            </div>
+          )}
+          {retryNote && isWorking(liveTask) && <p className="text-xs text-amber-700 dark:text-amber-400">{retryNote}</p>}
           <div ref={bottom} />
         </div>
         <div className="space-y-2 border-t border-line p-3">

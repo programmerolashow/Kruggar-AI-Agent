@@ -18,7 +18,7 @@ export type Message = {
 };
 
 export type TaskStatus =
-  | "understanding" | "planning" | "awaiting_permission" | "awaiting_confirmation"
+  | "queued" | "understanding" | "planning" | "awaiting_permission" | "awaiting_confirmation"
   | "executing" | "verifying" | "completed" | "failed" | "cancelled";
 
 export type Task = {

@@ -4,6 +4,14 @@ The persisted conversation history is the resumable state: the assistant message
 tool_calls is stored first; every tool call then gets exactly one tool-result message when its
 step finishes (succeeded / failed / blocked / declined / cancelled). Pausing for a confirmation
 leaves some calls unanswered until the user decides or moves on.
+
+Entry points only record what happened (start_task, apply_decision, cancel); drive() does the
+work. The API either calls drive() inline or hands the task id to a worker (kruggar.runner), so
+drive() must be safe to call again on the same task: it no-ops on finished or paused tasks and
+fails, without re-running, any step a crashed worker left mid-execution.
+
+Every commit goes through _commit, which publishes the events staged since the last commit, so
+subscribers only ever hear about committed state.
 """
 
 import asyncio
@@ -19,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kruggar import audit
 from kruggar.agent.llm import LLMError, LLMProvider
+from kruggar.events import EventBus, NullEventBus
 from kruggar.agent.permissions import PermissionChecker
 from kruggar.agent.prompts import build_system_prompt
 from kruggar.memory.service import MemoryService
@@ -45,6 +54,8 @@ HISTORY_LIMIT = 40
 TOOL_TIMEOUT_S = 30
 LLM_TIMEOUT_S = 150
 CONFIRMATION_TTL = timedelta(minutes=15)
+TERMINAL_TASK = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+INTERRUPTED_STEP = {StepStatus.EXECUTING, StepStatus.VERIFYING}
 FINISHED_STEP = {StepStatus.SUCCEEDED, StepStatus.FAILED, StepStatus.BLOCKED, StepStatus.DECLINED, StepStatus.CANCELLED}
 
 
@@ -52,6 +63,19 @@ class DecisionError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
         self.status_code = status_code
+
+
+class RetryableLLMFailure(Exception):
+    """The LLM call failed in a way a later attempt may fix. The task's state is committed, so the
+    caller can schedule drive() again; on the final attempt drive() reports the failure instead."""
+
+
+def task_event(task: Task) -> dict:
+    return {
+        "type": "task.updated",
+        "task": {"id": task.id, "conversation_id": task.conversation_id, "status": str(task.status),
+                 "summary": task.summary, "error": task.error},
+    }
 
 
 @dataclass
@@ -62,30 +86,45 @@ class TurnResult:
 
 
 class Orchestrator:
-    def __init__(self, llm: LLMProvider, registry: ToolRegistry, memory: MemoryService, permissions: PermissionChecker):
+    def __init__(self, llm: LLMProvider, registry: ToolRegistry, memory: MemoryService, permissions: PermissionChecker,
+                 events: EventBus | None = None):
         self.llm = llm
         self.registry = registry
         self.memory = memory
         self.permissions = permissions
+        self.events: EventBus = events or NullEventBus()
 
     # ------------------------------------------------------------------ entry points
 
     async def handle_user_message(self, db: AsyncSession, conversation: Conversation, text: str) -> TurnResult:
+        """Inline convenience: start_task then drive in this process."""
+        task = await self.start_task(db, conversation, text)
+        return await self.drive(db, task)
+
+    async def decide(
+        self, db: AsyncSession, confirmation: Confirmation, approve: bool, step_up_verified: bool
+    ) -> TurnResult:
+        """Inline convenience: apply_decision then drive in this process."""
+        task = await self.apply_decision(db, confirmation, approve, step_up_verified)
+        return await self.drive(db, task)
+
+    async def start_task(self, db: AsyncSession, conversation: Conversation, text: str) -> Task:
         user_id = conversation.user_id
-        await self._supersede_open_tasks(db, conversation)
-        task = Task(user_id=user_id, conversation_id=conversation.id, instruction=text, status=TaskStatus.UNDERSTANDING)
+        superseded = await self._supersede_open_tasks(db, conversation)
+        task = Task(user_id=user_id, conversation_id=conversation.id, instruction=text, status=TaskStatus.QUEUED)
         db.add(task)
         await db.flush()
         await self._append(db, conversation, task, role="user", content=text)
         if conversation.title is None:
             conversation.title = text[:80]
         audit.record(db, user_id=user_id, actor="user", action="task.created", target_type="task", target_id=task.id)
-        await db.commit()
-        return await self._drive(db, conversation, task)
+        await self._commit(db, task, *superseded)
+        return task
 
-    async def decide(
+    async def apply_decision(
         self, db: AsyncSession, confirmation: Confirmation, approve: bool, step_up_verified: bool
-    ) -> TurnResult:
+    ) -> Task:
+        """Records the user's decision and leaves the task queued for drive()."""
         if confirmation.status != ConfirmationStatus.PENDING:
             raise DecisionError(409, f"confirmation already {confirmation.status}")
         if as_utc(confirmation.expires_at) < utcnow():
@@ -108,6 +147,7 @@ class Orchestrator:
             await self._finish_step(
                 db, conversation, task, step, StepStatus.DECLINED, ToolResult(False, error="The user declined this action."), None
             )
+        self._set_status(task, TaskStatus.QUEUED)
         audit.record(
             db,
             user_id=confirmation.user_id,
@@ -117,8 +157,22 @@ class Orchestrator:
             target_id=step.id,
             detail={"tool": step.tool_name, "step_up": step_up_verified},
         )
-        await db.commit()
-        return await self._drive(db, conversation, task)
+        await self._commit(db, task)
+        return task
+
+    async def drive(self, db: AsyncSession, task: Task, *, final_attempt: bool = True) -> TurnResult:
+        """Advances the task until it finishes or pauses. Raises RetryableLLMFailure on a
+        transient LLM failure unless final_attempt."""
+        if task.status in TERMINAL_TASK:
+            return TurnResult(task, None)
+        waiting = list(await db.scalars(
+            select(Confirmation).where(Confirmation.task_id == task.id, Confirmation.status == ConfirmationStatus.PENDING)
+        ))
+        if waiting:
+            return TurnResult(task, None, waiting)
+        conversation = await db.get(Conversation, task.conversation_id)
+        await self._fail_interrupted_steps(db, conversation, task)
+        return await self._drive(db, conversation, task, final_attempt)
 
     async def cancel(self, db: AsyncSession, task: Task) -> None:
         conversation = await db.get(Conversation, task.conversation_id)
@@ -126,41 +180,49 @@ class Orchestrator:
         task.status = TaskStatus.CANCELLED
         task.completed_at = utcnow()
         audit.record(db, user_id=task.user_id, actor="user", action="task.cancelled", target_type="task", target_id=task.id)
-        await db.commit()
+        await self._commit(db, task)
 
     # ------------------------------------------------------------------ main loop
 
-    async def _drive(self, db: AsyncSession, conversation: Conversation, task: Task) -> TurnResult:
+    async def _drive(self, db: AsyncSession, conversation: Conversation, task: Task, final_attempt: bool) -> TurnResult:
         settings = await self._settings(db, task.user_id)
         ctx = ToolContext(db=db, user_id=task.user_id, settings=settings, memory=self.memory)
 
         for _ in range(MAX_MODEL_TURNS):
             pending = await self._process_pending_steps(db, conversation, task, ctx)
             if pending:
-                await db.commit()
+                await self._commit(db, task)
                 return TurnResult(task, None, pending)
 
             self._set_status(task, TaskStatus.PLANNING)
-            await db.commit()
+            await self._commit(db, task)
+
+            async def on_delta(delta: str) -> None:
+                await self.events.publish(task.user_id, {"type": "reply.delta", "task_id": task.id,
+                                                         "conversation_id": task.conversation_id, "delta": delta})
             try:
                 messages = await self._build_messages(db, conversation, task, settings)
                 resp = await asyncio.wait_for(
-                    self.llm.complete(model=settings.llm_model, messages=messages, tools=self.registry.schemas()),
+                    self.llm.complete(model=settings.llm_model, messages=messages, tools=self.registry.schemas(),
+                                      on_delta=on_delta),
                     LLM_TIMEOUT_S,
                 )
             except (LLMError, TimeoutError) as e:
-                log.warning("LLM failure for task %s: %s", task.id, e)
+                transient = isinstance(e, TimeoutError) or e.transient
+                log.warning("LLM failure for task %s (transient=%s): %s", task.id, transient, e)
+                if transient and not final_attempt:
+                    raise RetryableLLMFailure(str(e) or type(e).__name__) from e
                 reply = "I couldn't reach my reasoning service just now, so nothing was done. Please try again."
                 await self._append(db, conversation, task, role="assistant", content=reply)
-                self._finish_task(task, TaskStatus.FAILED, error=f"llm: {e}")
-                await db.commit()
+                self._finish_task(task, TaskStatus.FAILED, error=f"llm: {e or type(e).__name__}")
+                await self._commit(db, task)
                 return TurnResult(task, reply)
 
             if not resp.tool_calls:
                 reply = resp.content or ""
                 await self._append(db, conversation, task, role="assistant", content=reply)
                 self._finish_task(task, await self._outcome(db, task), summary=reply[:500])
-                await db.commit()
+                await self._commit(db, task)
                 return TurnResult(task, reply)
 
             # Persist the model's plan, then one step per tool call.
@@ -198,7 +260,7 @@ class Orchestrator:
         reply = "That took more steps than I'm allowed in one go, so I stopped. Here's where things stand in the task log."
         await self._append(db, conversation, task, role="assistant", content=reply)
         self._finish_task(task, TaskStatus.FAILED, error="model turn limit reached")
-        await db.commit()
+        await self._commit(db, task)
         return TurnResult(task, reply)
 
     async def _process_pending_steps(
@@ -243,6 +305,9 @@ class Orchestrator:
                 db.add(conf)
                 self._set_status(task, TaskStatus.AWAITING_CONFIRMATION)
                 await db.flush()
+                self._stage(db, task.user_id, {"type": "confirmation.created", "confirmation": {
+                    "id": conf.id, "task_id": task.id, "step_id": step.id, "summary": conf.summary,
+                    "requires_step_up": conf.requires_step_up, "expires_at": conf.expires_at}})
                 return [conf]
 
             await self._execute_step(db, conversation, task, step, tool, args, ctx)
@@ -277,7 +342,7 @@ class Orchestrator:
             db, user_id=task.user_id, actor="assistant", action="tool.executed", target_type="task_step",
             target_id=step.id, detail={"tool": tool.name, "status": status, "risk": int(tool.risk)},
         )
-        await db.commit()
+        await self._commit(db, task)
 
     # ------------------------------------------------------------------ helpers
 
@@ -329,10 +394,27 @@ class Orchestrator:
                 Task.status.in_([TaskStatus.AWAITING_CONFIRMATION.value, TaskStatus.AWAITING_PERMISSION.value]),
             )
         )
-        for t in list(open_tasks):
+        superseded = list(open_tasks)
+        for t in superseded:
             await self._cancel_open_steps(db, conversation, t, "Not executed: the user moved on to a new request.")
             self._finish_task(t, TaskStatus.CANCELLED, error="superseded by a new message")
+        return superseded
 
+    async def _fail_interrupted_steps(self, db, conversation: Conversation, task: Task) -> None:
+        """A step left executing/verifying means the process running it died. The tool may or may
+        not have acted, so the step is failed (and the model told) rather than run a second time."""
+        steps = list(await db.scalars(
+            select(TaskStep).where(TaskStep.task_id == task.id, TaskStep.status.in_([s.value for s in INTERRUPTED_STEP]))
+            .order_by(TaskStep.seq)
+        ))
+        for step in steps:
+            await self._finish_step(db, conversation, task, step, StepStatus.FAILED, ToolResult(
+                False, error="Interrupted: the worker stopped while this step was running. It may or may not have "
+                             "taken effect and was not retried automatically. Check its result before repeating it."), None)
+            audit.record(db, user_id=task.user_id, actor="system", action="step.interrupted", target_type="task_step",
+                         target_id=step.id, detail={"tool": step.tool_name})
+        if steps:
+            await self._commit(db, task)
     async def _outcome(self, db, task: Task) -> TaskStatus:
         steps = list(await db.scalars(select(TaskStep).where(TaskStep.task_id == task.id).order_by(TaskStep.seq)))
         finished = [s for s in steps if s.status in (StepStatus.SUCCEEDED, StepStatus.FAILED, StepStatus.BLOCKED)]
@@ -372,7 +454,25 @@ class Orchestrator:
         db.add(msg)
         conversation.updated_at = utcnow()
         await db.flush()
+        self._stage(db, conversation.user_id, {"type": "message.created", "message": {
+            "id": msg.id, "conversation_id": conversation.id, "task_id": msg.task_id, "seq": seq, "role": role}})
         return msg
+
+    @staticmethod
+    def _stage(db: AsyncSession, user_id: uuid.UUID, event: dict) -> None:
+        db.info.setdefault("kruggar_events", []).append((user_id, event))
+
+    async def _commit(self, db: AsyncSession, *tasks: Task) -> None:
+        """Commit, then publish what was staged plus a task.updated per task given."""
+        staged = db.info.pop("kruggar_events", [])
+        staged.extend((t.user_id, task_event(t)) for t in tasks)
+        try:
+            await db.commit()
+        except Exception:
+            db.info.pop("kruggar_events", None)
+            raise
+        for user_id, event in staged:
+            await self.events.publish(user_id, event)
 
     async def _settings(self, db, user_id: uuid.UUID) -> UserSettings:
         s = await db.get(UserSettings, user_id)

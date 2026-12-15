@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     # One or more comma-separated Fernet keys; the first encrypts, all decrypt (rotation).
     data_encryption_keys: str
     gemini_api_key: str | None = None
+    # Redis for the task queue (arq) and event pub/sub, e.g. redis://127.0.0.1:6379/0 (127.0.0.1, not localhost: on Windows localhost tries IPv6 first).
+    # Unset: tasks run inline in the API process and events stay in-process.
+    redis_url: str | None = None
     access_token_ttl_seconds: int = 900
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     step_up_ttl_seconds: int = 300

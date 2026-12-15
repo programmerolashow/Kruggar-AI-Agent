@@ -21,12 +21,18 @@ class ScriptedLLM:
     def push(self, *items) -> None:
         self.script.extend(items)
 
-    async def complete(self, *, model, messages, tools):
+    async def complete(self, *, model, messages, tools, on_delta=None):
         self.calls.append({"model": model, "messages": json.loads(json.dumps(messages, default=str)), "tools": tools})
         if not self.script:
             raise AssertionError("ScriptedLLM ran out of responses")
         item = self.script.pop(0)
-        return item(messages) if callable(item) else item
+        if isinstance(item, BaseException):
+            raise item
+        resp = item(messages) if callable(item) else item
+        if on_delta and resp.content:  # stream in word-sized chunks, like a real provider
+            for chunk in resp.content.split(" "):
+                await on_delta(chunk + " ")
+        return resp
 
 
 def say(text: str) -> LLMResponse:
@@ -43,6 +49,7 @@ def settings(tmp_path) -> Settings:
         database_url=f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}",
         jwt_secret="x" * 48,
         data_encryption_keys=Fernet.generate_key().decode(),
+        redis_url=None,  # inline mode, even if .env sets KRUGGAR_REDIS_URL (worker tests opt in)
     )
 
 
