@@ -64,6 +64,7 @@ async def test_sensitive_tool_pauses_then_approve(client, user, llm):
     assert out["task"]["status"] == "awaiting_confirmation" and out["reply"] is None
     conf = out["pending_confirmations"][0]
     assert conf["requires_step_up"] is False
+    assert conf["summary"] == 'Forget this memory: "Favourite colour is green"'
     # nothing deleted yet
     assert len((await client.get("/v1/memories", headers=h)).json()) == 1
     llm.push(say("Done, I've forgotten it."))

@@ -1,8 +1,12 @@
 """Provider-neutral LLM interface. Messages use the OpenAI chat shape internally;
 adapters translate at their boundary."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+
+# Called with each chunk of reply text as the model produces it (streaming).
+DeltaCallback = Callable[[str], Awaitable[None]]
 
 
 @dataclass
@@ -23,8 +27,17 @@ class LLMResponse:
 
 
 class LLMError(Exception):
-    pass
+    """transient=True means a retry later may succeed (timeouts, rate limits, 5xx)."""
+
+    def __init__(self, message: str, *, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 class LLMProvider(Protocol):
-    async def complete(self, *, model: str, messages: list[dict], tools: list[dict]) -> LLMResponse: ...
+    async def complete(
+        self, *, model: str, messages: list[dict], tools: list[dict], on_delta: DeltaCallback | None = None
+    ) -> LLMResponse:
+        """Returns the full response. If on_delta is given, the provider may stream and call it
+        with reply text as it arrives; the returned content is still the complete text."""
+        ...

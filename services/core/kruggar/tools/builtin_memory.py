@@ -22,7 +22,7 @@ class MemorySave(Tool):
     risk = RiskLevel.LOW
     Args = MemorySaveArgs
 
-    def describe(self, args: MemorySaveArgs) -> str:
+    async def describe(self, ctx: ToolContext, args: MemorySaveArgs) -> str:
         return f"Remember ({args.kind}): {args.content}"
 
     async def run(self, ctx: ToolContext, args: MemorySaveArgs) -> ToolResult:
@@ -67,6 +67,12 @@ class MemoryForget(Tool):
     description = "Permanently delete one of the user's saved memories by id (find the id with memory_search first)."
     risk = RiskLevel.SENSITIVE
     Args = MemoryForgetArgs
+
+    async def describe(self, ctx: ToolContext, args: MemoryForgetArgs) -> str:
+        item = await ctx.memory.get(ctx.db, ctx.user_id, args.memory_id)
+        if item is None:
+            return "Forget a saved memory (it no longer exists)"
+        return f'Forget this memory: "{item.content}"'
 
     async def run(self, ctx: ToolContext, args: MemoryForgetArgs) -> ToolResult:
         if not await ctx.memory.delete(ctx.db, ctx.user_id, args.memory_id):

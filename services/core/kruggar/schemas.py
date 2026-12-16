@@ -81,6 +81,8 @@ class MessageOut(ORM):
 
 class SendMessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
+    # "voice": the text is a speech transcript and the reply will be read aloud.
+    channel: Literal["text", "voice"] = "text"
 
 
 class StepOut(ORM):
@@ -113,6 +115,7 @@ class TaskOut(ORM):
     id: uuid.UUID
     conversation_id: uuid.UUID
     instruction: str
+    channel: str
     status: str
     summary: str | None
     error: str | None

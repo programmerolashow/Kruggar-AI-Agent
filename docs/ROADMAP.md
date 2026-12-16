@@ -6,9 +6,9 @@ Each phase ships as small, verifiable slices. Each slice ends with passing tests
 | Slice | Scope | Done when |
 |---|---|---|
 | **1.1** ✅ | Core API: auth (register/login/refresh rotation/step-up), conversations, orchestrator (plan → gate → execute → verify), risk policy + confirmations, encrypted memory + memory tools, audit log, migration 0001 | `pytest` green, incl. migration parity test |
-| 1.2 | Control Center web (Next.js): sign-in, chat, task timeline, confirmation cards, memory manager, audit view | Staging walk with screenshots |
-| 1.3 | Redis + arq workers; task events over WebSocket; cancel; retries; streaming replies | Task survives API restart |
-| 1.4 | Voice: push-to-talk in web (STT → orchestrator → TTS), barge-in | "Hey Kruggar, are you there?" → spoken reply |
+| **1.2** ✅ | Control Center web (Next.js): sign-in, chat, task timeline, confirmation cards, memory manager, audit view | Staging walk with screenshots |
+| **1.3** ✅ | Redis + arq workers; task events over WebSocket; cancel; retries; streaming replies | Task survives API restart |
+| **1.4** ✅ | Voice: push-to-talk in web (STT → orchestrator → TTS), barge-in | "Hey Kruggar, are you there?" → spoken reply |
 | 1.5 | Reminders (`reminders` table, worker delivery via web push) | Reminder fires on time on staging |
 
 ## Phase 2 — Google ecosystem

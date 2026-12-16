@@ -40,6 +40,7 @@ class Base(DeclarativeBase):
 
 
 class TaskStatus(enum.StrEnum):
+    QUEUED = "queued"  # waiting for a worker (new message or a decision to act on)
     UNDERSTANDING = "understanding"
     PLANNING = "planning"
     AWAITING_PERMISSION = "awaiting_permission"
@@ -49,6 +50,12 @@ class TaskStatus(enum.StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class TaskChannel(enum.StrEnum):
+    """How the user gave the instruction; voice replies are written to be spoken."""
+    TEXT = "text"
+    VOICE = "voice"
 
 
 class StepStatus(enum.StrEnum):
@@ -131,13 +138,18 @@ class Conversation(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
-    __table_args__ = (sa.CheckConstraint(_in("status", TaskStatus), name="status"),)
+    __table_args__ = (
+        sa.CheckConstraint(_in("status", TaskStatus), name="status"),
+        sa.CheckConstraint(_in("channel", TaskChannel), name="channel"),
+    )
     id: Mapped[uuid.UUID] = _uuid_pk()
     user_id: Mapped[uuid.UUID] = _user_fk()
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid, sa.ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     instruction: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    channel: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=TaskChannel.TEXT,
+                                         server_default=TaskChannel.TEXT.value)
     status: Mapped[str] = mapped_column(sa.String(32), nullable=False)
     summary: Mapped[str | None] = mapped_column(sa.Text)
     error: Mapped[str | None] = mapped_column(sa.Text)
