@@ -223,3 +223,28 @@ def test_ws_rejects_foreign_origin_and_revoked_session(ws_app):
 def test_ws_ticket_requires_auth(ws_app):
     tc, _, _ = ws_app
     assert tc.post("/v1/ws-ticket").status_code == 401
+
+
+# ---------------------------------------------------------------- voice channel (slice 1.4)
+
+async def test_voice_turn_gets_spoken_reply_rules(client, user, llm):
+    h = user["headers"]
+    cid = await _conv(client, h)
+    llm.push(say("Yes, I'm here."))
+    r = await client.post(f"/v1/conversations/{cid}/messages", json={"text": "hey kruggar are you there", "channel": "voice"},
+                          headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["channel"] == "voice"
+    system = llm.calls[0]["messages"][0]["content"]
+    assert "read aloud" in system and "no markdown" in system
+    # a typed turn in the same conversation does not get the voice rules
+    llm.push(say("Sure."))
+    out = await _send(client, h, cid, "thanks")
+    assert out["task"]["channel"] == "text"
+    assert "read aloud" not in llm.calls[1]["messages"][0]["content"]
+
+
+async def test_unknown_channel_rejected(client, user):
+    cid = await _conv(client, user["headers"])
+    r = await client.post(f"/v1/conversations/{cid}/messages", json={"text": "hi", "channel": "fax"}, headers=user["headers"])
+    assert r.status_code == 422

@@ -96,9 +96,10 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ entry points
 
-    async def handle_user_message(self, db: AsyncSession, conversation: Conversation, text: str) -> TurnResult:
+    async def handle_user_message(self, db: AsyncSession, conversation: Conversation, text: str,
+                                  channel: str = "text") -> TurnResult:
         """Inline convenience: start_task then drive in this process."""
-        task = await self.start_task(db, conversation, text)
+        task = await self.start_task(db, conversation, text, channel)
         return await self.drive(db, task)
 
     async def decide(
@@ -108,16 +109,18 @@ class Orchestrator:
         task = await self.apply_decision(db, confirmation, approve, step_up_verified)
         return await self.drive(db, task)
 
-    async def start_task(self, db: AsyncSession, conversation: Conversation, text: str) -> Task:
+    async def start_task(self, db: AsyncSession, conversation: Conversation, text: str, channel: str = "text") -> Task:
         user_id = conversation.user_id
         superseded = await self._supersede_open_tasks(db, conversation)
-        task = Task(user_id=user_id, conversation_id=conversation.id, instruction=text, status=TaskStatus.QUEUED)
+        task = Task(user_id=user_id, conversation_id=conversation.id, instruction=text, channel=channel,
+                    status=TaskStatus.QUEUED)
         db.add(task)
         await db.flush()
         await self._append(db, conversation, task, role="user", content=text)
         if conversation.title is None:
             conversation.title = text[:80]
-        audit.record(db, user_id=user_id, actor="user", action="task.created", target_type="task", target_id=task.id)
+        audit.record(db, user_id=user_id, actor="user", action="task.created", target_type="task", target_id=task.id,
+                     detail={"channel": channel})
         await self._commit(db, task, *superseded)
         return task
 
@@ -436,7 +439,7 @@ class Orchestrator:
         while rows and rows[0].role == "tool":  # never start mid tool-exchange
             rows.pop(0)
         memories = await self.memory.search(db, task.user_id, task.instruction) if settings.memory_enabled else []
-        out: list[dict] = [{"role": "system", "content": build_system_prompt(settings.timezone, memories)}]
+        out: list[dict] = [{"role": "system", "content": build_system_prompt(settings.timezone, memories, task.channel)}]
         for m in rows:
             if m.role == "tool":
                 out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content or ""})

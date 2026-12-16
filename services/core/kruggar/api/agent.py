@@ -74,7 +74,7 @@ async def send_message(conversation_id: uuid.UUID, body: SendMessageIn, request:
     """Starts a task. Inline mode returns the finished turn; worker mode returns the queued task at
     once (reply=null) and the outcome arrives as events on /v1/ws (or by polling the task)."""
     conv = await _owned(db, Conversation, conversation_id, user)
-    task = await request.app.state.orchestrator.start_task(db, conv, body.text)
+    task = await request.app.state.orchestrator.start_task(db, conv, body.text, body.channel)
     return _turn(await request.app.state.runner.run(db, task))
 
 
