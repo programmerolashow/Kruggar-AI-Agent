@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useTaskEvents, type CoreEvent } from "@/lib/events";
+import { Speaker, usePushToTalk, voiceSupport } from "@/lib/voice";
 import { TERMINAL, type Confirmation, type Conversation, type Message, type Task, type TaskStatus, type Turn } from "@/lib/types";
 import { ConfirmationCard } from "@/components/ConfirmationCard";
 import { ErrorNote } from "@/components/ui";
@@ -46,6 +47,34 @@ export default function ChatPage() {
   const [cancelling, setCancelling] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Voice: the task whose reply is read aloud (only voice turns are), and the speaker doing it.
+  const speaker = useRef<Speaker | null>(null);
+  const voiceTask = useRef<string | null>(null);
+  const [canTalk, setCanTalk] = useState(false); // known only in the browser, so set after mount
+  useEffect(() => setCanTalk(voiceSupport().stt), []);
+  const ptt = usePushToTalk((heard) => submit(heard, "voice"), () => bargeIn());
+
+  /** Silence Kruggar (pressing the mic or sending something new interrupts it). */
+  function bargeIn() {
+    speaker.current?.stop();
+    speaker.current = null;
+    voiceTask.current = null;
+  }
+
+  function speakerFor(taskId: string): Speaker | null {
+    return voiceTask.current === taskId ? speaker.current : null;
+  }
+
+  /** A voice task reached a resting state: say whatever is left, or the stored reply if nothing streamed. */
+  function finishSpeaking(taskId: string, status: TaskStatus, summary: string | null) {
+    const sp = speakerFor(taskId);
+    if (!sp) return;
+    sp.flush();
+    if (!sp.spoke && status !== "awaiting_confirmation") {
+      sp.say(summary ?? (status === "failed" ? "Sorry, that didn't work." : ""));
+    }
+    if (TERMINAL.includes(status)) voiceTask.current = null;
+  }
 
   const loadConversations = useCallback(async () => {
     const list = await api<Conversation[]>("conversations");
@@ -90,6 +119,7 @@ export default function ChatPage() {
       setLiveTask((cur) => (!cur || cur.id === t.id || t.status === "queued" ? { id: t.id, status: t.status } : cur));
       if (t.status !== "planning") setRetryNote(null);
       if (!(t.status in WORKING_LABEL)) {
+        finishSpeaking(t.id, t.status, t.summary);
         reloadSoon(t.conversation_id);
         loadConversations().catch(() => {});
         if (t.status === "failed" && t.error) setError(`Task failed: ${t.error}`);
@@ -99,10 +129,16 @@ export default function ChatPage() {
       if (e.message.role === "assistant") setStreamed(null);
       reloadSoon(activeId);
     } else if (e.type === "confirmation.created") {
+      const sp = speakerFor(e.confirmation.task_id);
+      if (sp) {
+        sp.flush();
+        sp.say(`I need your approval first: ${e.confirmation.summary}`);
+      }
       if (activeId) reloadSoon(activeId);
     } else if (e.type === "reply.delta") {
       if (e.conversation_id !== activeId) return;
       setStreamed((cur) => ({ taskId: e.task_id, text: (cur?.taskId === e.task_id ? cur.text : "") + e.delta }));
+      speakerFor(e.task_id)?.feed(e.delta);
     } else if (e.type === "task.retrying") {
       if (liveTask?.id === e.task_id) {
         setStreamed(null);
@@ -118,7 +154,10 @@ export default function ChatPage() {
     const taskId = liveTask.id;
     const timer = setInterval(async () => {
       const t = await api<Task>(`tasks/${taskId}`).catch(() => null);
-      if (t && t.status !== liveTask.status) loadThread(id).catch(() => {});
+      if (t && t.status !== liveTask.status) {
+        if (!(t.status in WORKING_LABEL)) finishSpeaking(t.id, t.status, t.summary);
+        loadThread(id).catch(() => {});
+      }
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [live, activeId, liveTask, loadThread]);
@@ -151,7 +190,8 @@ export default function ChatPage() {
   async function afterTurn(id: string, turn?: Turn) {
     // With workers the turn comes back queued and finishes later (events or polling);
     // inline it comes back finished. Either way, show what is stored now.
-    if (turn) setLiveTask({ id: turn.task.id, status: turn.task.status });
+    // Events for this task can arrive before the POST returns; don't roll them back to "queued".
+    if (turn) setLiveTask((cur) => (cur?.id === turn.task.id ? cur : { id: turn.task.id, status: turn.task.status }));
     await Promise.all([loadThread(id), loadConversations()]);
     if (turn?.task.status === "failed" && turn.task.error) setError(`Task failed: ${turn.task.error}`);
   }
@@ -170,10 +210,14 @@ export default function ChatPage() {
     }
   }
 
-  async function send(e: React.FormEvent) {
+  function send(e: React.FormEvent) {
     e.preventDefault();
-    const body = text.trim();
+    submit(text.trim(), "text");
+  }
+
+  async function submit(body: string, channel: "text" | "voice") {
     if (!body || sending) return;
+    bargeIn();
     setSending(true);
     setError(null);
     let id = activeId;
@@ -185,10 +229,16 @@ export default function ChatPage() {
         loadConversations().catch(() => {});
       }
       setOutgoing(body);
-      setText("");
+      if (channel === "text") setText("");
       setStreamed(null);
       setRetryNote(null);
-      const turn = await api<Turn>(`conversations/${id}/messages`, { method: "POST", body: { text: body } });
+      const turn = await api<Turn>(`conversations/${id}/messages`, { method: "POST", body: { text: body, channel } });
+      if (channel === "voice") {
+        speaker.current = new Speaker();
+        voiceTask.current = turn.task.id;
+        // Inline mode (no worker) returns the finished reply instead of streaming it.
+        if (!(turn.task.status in WORKING_LABEL)) finishSpeaking(turn.task.id, turn.task.status, turn.reply);
+      }
       await afterTurn(id, turn);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "message failed");
@@ -241,7 +291,10 @@ export default function ChatPage() {
           )}
           {pending.map((c) => (
             <div key={c.id} className="max-w-xl">
-              <ConfirmationCard confirmation={c} onDecided={(t) => activeId && afterTurn(activeId, t)} />
+              <ConfirmationCard confirmation={c} onDecided={(t) => {
+                if (speaker.current) speaker.current.spoke = false; // speak the outcome, not just the approval prompt
+                if (activeId) afterTurn(activeId, t);
+              }} />
             </div>
           ))}
           {streamed && isWorking(liveTask) && streamed.taskId === liveTask.id && (
@@ -261,16 +314,32 @@ export default function ChatPage() {
               )}
             </div>
           )}
+          {ptt.state === "listening" && (
+            <div className="flex justify-end" data-testid="listening">
+              <p className="max-w-xl whitespace-pre-wrap rounded-2xl border border-accent px-4 py-2 text-sm text-muted">
+                {ptt.interim || "Listening…"}
+              </p>
+            </div>
+          )}
           {retryNote && isWorking(liveTask) && <p className="text-xs text-amber-700 dark:text-amber-400">{retryNote}</p>}
           <div ref={bottom} />
         </div>
         <div className="space-y-2 border-t border-line p-3">
-          <ErrorNote error={error} />
+          <ErrorNote error={error ?? ptt.error} />
           <form onSubmit={send} className="flex gap-2">
             <textarea className="input min-h-11 resize-none" rows={1} placeholder="Message Kruggar" value={text}
                       maxLength={8000} aria-label="Message"
                       onChange={(e) => setText(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
+            {canTalk && (
+              <button type="button" data-testid="mic"
+                      className={ptt.state === "listening" ? "btn-primary animate-pulse" : "btn-ghost"}
+                      aria-label={ptt.state === "listening" ? "Stop listening" : "Talk to Kruggar"}
+                      aria-pressed={ptt.state === "listening"} disabled={sending}
+                      onClick={() => (ptt.state === "listening" ? ptt.stop() : ptt.start())}>
+                <MicIcon />
+              </button>
+            )}
             <button className="btn-primary" disabled={sending || !text.trim()}>Send</button>
           </form>
         </div>
@@ -316,4 +385,14 @@ function pretty(s: string | null): string {
   } catch {
     return s;
   }
+}
+
+function MicIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+         strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+    </svg>
+  );
 }

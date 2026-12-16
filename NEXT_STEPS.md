@@ -43,6 +43,14 @@
   - The Tasks and Approvals pages don't listen to events yet; only Chat does.
   - Auth rate limiting is still in-process; move it to Redis now that Redis exists.
 
+## Update 2026-12-16: slice 1.4 (voice) built
+- STT and TTS run in the browser (Web Speech API, `apps/web/src/lib/voice.ts`). No new keys or server audio path.
+- Core: `channel` on messages/tasks (migration `0005_task_channel`, **staging Neon at 0005**). Voice turns get spoken-reply prompt rules.
+- Web: mic button, interim transcript, reply spoken sentence by sentence as it streams, approval prompts spoken, barge-in on mic press.
+- Walked on core + staging + real Gemini with a stubbed SpeechRecognition and a spy on speechSynthesis (automation can't drive a real mic): "hey kruggar are you there" → "Hey! Yes, I'm here." / "What can I help you with?" spoken as two utterances; mic press cancelled speech. **Not yet tried with a real microphone and speakers**; please try it in Chrome.
+- Gemini took 150s on that turn. Latency, not voice, is now the main UX problem; consider a faster default model for voice turns (a user_settings column).
+- Also fixed: a hydration warning caused by an extension attribute on <body>; the chat status rolling back to "Queued" when events beat the POST response.
+
 ## Blocker (you, superseded by the Gemini switch)
 - **The OpenAI account has no credits.** Every model returns `429 You have no credits remaining`. Add credits at platform.openai.com/settings/organization/billing.
   - Alternative: Neon AI Gateway (the project is on aws-us-east-2, which is supported). That needs a provider adapter.
@@ -54,5 +62,5 @@
    - Expected results: a reply to "are you there"; `memory_save` succeeded with verified=true; `memory_forget` pauses for confirmation, then gets deleted after approval.
 2. **Commit** on a feature branch. Never commit `.env`.
 3. ~~Slice 1.2: web Control Center~~ done (see above). Follow-ups: ~~human-readable confirmation summaries in core~~ done 2026-12-15; walk step-up once a critical tool exists.
-4. **Then follow `docs/ROADMAP.md`:** ~~1.3 Redis workers and WebSocket~~ done, 1.4 voice, 1.5 reminders, Phase 2 Google.
+4. **Then follow `docs/ROADMAP.md`:** ~~1.3 Redis workers and WebSocket~~ done, ~~1.4 voice~~ done, 1.5 reminders, Phase 2 Google.
 5. **Choose where core will be hosted** so staging checks can run there instead of on this machine.

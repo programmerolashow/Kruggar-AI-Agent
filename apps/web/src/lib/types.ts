@@ -25,6 +25,7 @@ export type Task = {
   id: string;
   conversation_id: string;
   instruction: string;
+  channel: "text" | "voice";
   status: TaskStatus;
   summary: string | null;
   error: string | null;

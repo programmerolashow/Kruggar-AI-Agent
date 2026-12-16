@@ -26,7 +26,13 @@ Slice 1.3 (workers): with `KRUGGAR_REDIS_URL` set, a message or decision queues 
 arq worker and returns at once (`status: queued`); progress, streamed reply text, retries and
 confirmations arrive over a WebSocket. Without Redis everything runs inline as before.
 
-Not built yet: voice (1.4), reminders (1.5),
+Slice 1.4 (voice): the chat page has a push-to-talk mic. Speech is transcribed in the browser
+(Web Speech API) and sent with `channel: "voice"`. Core then asks the model for a short, plain-text
+reply, and the page reads the streamed reply aloud a sentence at a time. Pressing the mic again
+stops speech (barge-in). The mic only shows where the browser supports recognition (Chromium,
+Safari).
+
+Not built yet: reminders (1.5),
 Google (Phase 2), device agents (Phases 3+).
 
 ## Core service
