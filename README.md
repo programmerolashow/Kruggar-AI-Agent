@@ -84,6 +84,31 @@ refresh tokens in httpOnly cookies (refresh scoped to `/api/auth`); `/api/core/*
 core treats a reused refresh token as theft and revokes every session. Point the app at another core
 with `KRUGGAR_CORE_URL` (see `apps/web/.env.example`).
 
+## Deploying to Cloudflare
+
+**Web** (`apps/web`) runs on Cloudflare Workers through OpenNext: https://kruggar-web.olanrewajuillias.workers.dev
+
+```sh
+cd apps/web
+npx wrangler login            # once
+pnpm cf:deploy                # opennextjs-cloudflare build + deploy (keeps dashboard vars)
+```
+
+- On Windows, turn on Developer Mode first (Settings → System → For developers): the build creates symlinks.
+  Building in place overwrites `apps/web/.next`, so stop a running `next start` first, or build in a separate clone.
+- `KRUGGAR_CORE_URL` in `wrangler.jsonc` must point at the deployed core (https). Until it does, sign-in fails.
+- `cacheComponents` / `partialPrefetching` are off because OpenNext 1.21 doesn't fully support them yet.
+
+**Core** (`services/core/Dockerfile`) is one image with `KRUGGAR_ROLE=api | worker | all`. The plan is Cloudflare
+Containers (Workers Paid plan) running `all`, with a cron trigger that restarts it if Cloudflare stops it,
+and Redis on Upstash (fixed plan; arq polls about twice a second). Not deployed yet. To check the image locally:
+
+```sh
+cd services/core
+docker build --platform linux/amd64 -t kruggar-core .
+docker run --env-file <unquoted env file> -e KRUGGAR_ROLE=all -p 8000:8000 kruggar-core
+```
+
 ## Adding a tool
 
 Subclass `kruggar.tools.base.Tool`. Declare `name`, `description`, `risk` (1/2/3), a pydantic
