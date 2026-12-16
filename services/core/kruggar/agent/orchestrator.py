@@ -44,6 +44,7 @@ from kruggar.models import (
     as_utc,
     utcnow,
 )
+from kruggar.reminders import ReminderService
 from kruggar.tools.base import RiskLevel, Tool, ToolContext, ToolResult, Verification
 from kruggar.tools.registry import ToolRegistry
 
@@ -93,6 +94,7 @@ class Orchestrator:
         self.memory = memory
         self.permissions = permissions
         self.events: EventBus = events or NullEventBus()
+        self.reminders = ReminderService(memory.cipher)
 
     # ------------------------------------------------------------------ entry points
 
@@ -189,7 +191,8 @@ class Orchestrator:
 
     async def _drive(self, db: AsyncSession, conversation: Conversation, task: Task, final_attempt: bool) -> TurnResult:
         settings = await self._settings(db, task.user_id)
-        ctx = ToolContext(db=db, user_id=task.user_id, settings=settings, memory=self.memory)
+        ctx = ToolContext(db=db, user_id=task.user_id, settings=settings, memory=self.memory,
+                          reminders=self.reminders, task_id=task.id)
 
         for _ in range(MAX_MODEL_TURNS):
             pending = await self._process_pending_steps(db, conversation, task, ctx)

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -8,8 +9,10 @@ from kruggar.api import agent as agent_api
 from kruggar.api import auth as auth_api
 from kruggar.api import events as events_api
 from kruggar.api import memory as memory_api
+from kruggar.api import reminders as reminders_api
 from kruggar.config import Settings, get_settings
 from kruggar.events import MemoryEventBus, RedisEventBus
+from kruggar.reminders import WebPusher, sweep_forever
 from kruggar.runner import ArqRunner, InlineRunner
 from kruggar.security.ratelimit import RateLimiter
 from kruggar.services import build_orchestrator
@@ -32,9 +35,15 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        sweeper = None
         if settings.redis_url:
-            await connect_redis(app)
+            await connect_redis(app)  # the worker sweeps reminders
+        elif settings.reminder_sweep_seconds > 0:
+            sweeper = asyncio.create_task(sweep_forever(app.state.sessionmaker, app.state.reminders, app.state.events,
+                                                        app.state.pusher, settings.reminder_sweep_seconds))
         yield
+        if sweeper is not None:
+            sweeper.cancel()
         if app.state.redis is not None:
             await app.state.redis.aclose()
         await app.state.engine.dispose()
@@ -47,6 +56,8 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
     app.state.engine, app.state.sessionmaker, app.state.orchestrator = build_orchestrator(settings, app.state.events, llm)
     app.state.memory = app.state.orchestrator.memory
     app.state.registry = app.state.orchestrator.registry
+    app.state.reminders = app.state.orchestrator.reminders
+    app.state.pusher = WebPusher(settings.vapid_private_key, settings.vapid_public_key, settings.vapid_subject)
     app.state.runner = InlineRunner(app.state.orchestrator)
     app.state.auth_limiter = RateLimiter(max_events=10, window_seconds=60)
 
@@ -57,6 +68,7 @@ def create_app(settings: Settings | None = None, llm: LLMProvider | None = None)
     app.include_router(agent_api.router)
     app.include_router(memory_api.router)
     app.include_router(events_api.router)
+    app.include_router(reminders_api.router)
 
     @app.get("/healthz")
     async def healthz():

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kruggar.memory.service import MemoryService
 from kruggar.models import UserSettings
+from kruggar.reminders import ReminderService
 
 
 class RiskLevel(IntEnum):
@@ -25,6 +26,8 @@ class ToolContext:
     user_id: uuid.UUID
     settings: UserSettings
     memory: MemoryService
+    reminders: ReminderService
+    task_id: uuid.UUID | None = None
 
 
 @dataclass

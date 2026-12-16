@@ -10,6 +10,7 @@ Event shapes (all carry "type"):
   message.created     {message: {id, conversation_id, task_id, seq, role}}
   confirmation.created{confirmation: {id, task_id, step_id, summary, requires_step_up, expires_at}}
   reply.delta         {task_id, conversation_id, delta}
+  reminder.due        {reminder: {id, text, due_at, task_id}}
 """
 
 import asyncio
