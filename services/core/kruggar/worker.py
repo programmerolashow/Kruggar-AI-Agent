@@ -91,7 +91,8 @@ async def requeue_stranded(redis, sessionmaker, orchestrator) -> int:
 
 
 async def shutdown(ctx: dict) -> None:
-    await ctx["engine"].dispose()
+    if "engine" in ctx:  # absent if startup failed; don't hide that error behind a KeyError
+        await ctx["engine"].dispose()
 
 
 def _redis_settings() -> RedisSettings:
