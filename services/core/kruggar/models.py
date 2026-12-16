@@ -241,6 +241,44 @@ class Memory(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
+class ReminderStatus(enum.StrEnum):
+    SCHEDULED = "scheduled"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
+
+
+class Reminder(Base):
+    """A message to show the user at due_at. Text is encrypted like memories."""
+    __tablename__ = "reminders"
+    __table_args__ = (
+        sa.CheckConstraint(_in("status", ReminderStatus), name="status"),
+        # The delivery sweep: scheduled reminders in due order.
+        sa.Index("ix_reminders_status_due_at", "status", "due_at"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = _user_fk()
+    text_ciphertext: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=ReminderStatus.SCHEDULED)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, sa.ForeignKey("tasks.id", ondelete="SET NULL"))
+    delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PushSubscription(Base):
+    """A browser's Web Push endpoint. Endpoints are unique; re-subscribing moves it to the current user."""
+    __tablename__ = "push_subscriptions"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = _user_fk()
+    endpoint: Mapped[str] = mapped_column(sa.Text, nullable=False, unique=True)
+    p256dh: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    auth: Mapped[str] = mapped_column(sa.Text, nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(sa.String(300))
+    created_at: Mapped[datetime] = _created()
+    last_success_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (sa.Index("ix_audit_events_user_id_created_at", "user_id", "created_at"),)

@@ -12,7 +12,7 @@ repeated (see Orchestrator._fail_interrupted_steps).
 import logging
 import uuid
 
-from arq import Retry
+from arq import Retry, cron
 from arq.connections import RedisSettings
 from arq.jobs import Job, JobStatus
 from sqlalchemy import select
@@ -21,6 +21,7 @@ from kruggar.agent.orchestrator import RetryableLLMFailure
 from kruggar.config import get_settings
 from kruggar.events import RedisEventBus
 from kruggar.models import Task, TaskStatus
+from kruggar.reminders import WebPusher, deliver_due
 from kruggar.runner import QUEUE_NAME, ArqRunner, TaskLock, task_job_ids
 from kruggar.services import build_orchestrator
 
@@ -56,11 +57,16 @@ async def drive_task(ctx: dict, task_id: str) -> str:
         await lock.release()
 
 
+async def deliver_reminders(ctx: dict) -> int:
+    return await deliver_due(ctx["sessionmaker"], ctx["orchestrator"].reminders, ctx["events"], ctx["pusher"])
+
+
 async def startup(ctx: dict) -> None:
     settings = get_settings()
     events = RedisEventBus(ctx["redis"])
     engine, sessionmaker, orchestrator = build_orchestrator(settings, events)
-    ctx.update(engine=engine, sessionmaker=sessionmaker, orchestrator=orchestrator, events=events)
+    ctx.update(engine=engine, sessionmaker=sessionmaker, orchestrator=orchestrator, events=events,
+               pusher=WebPusher(settings.vapid_private_key, settings.vapid_public_key, settings.vapid_subject))
     await requeue_stranded(ctx["redis"], sessionmaker, orchestrator)
 
 
@@ -97,6 +103,8 @@ def _redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     functions = [drive_task]
+    # Every 15s. unique=True (default) keeps two workers from running the same tick.
+    cron_jobs = [cron(deliver_reminders, second={0, 15, 30, 45}, run_at_startup=True)]
     on_startup = startup
     on_shutdown = shutdown
     queue_name = QUEUE_NAME

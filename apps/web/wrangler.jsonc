@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kruggar-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-10",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "kruggar-web" }],
+  "observability": { "enabled": true },
+  // Where Kruggar Core lives (infrastructure, not secrets). Set to the deployed core's https URL;
+  // KRUGGAR_CORE_WS_URL defaults to the same host over wss.
+  "vars": {
+    "KRUGGAR_CORE_URL": "https://core.invalid"
+  }
+}

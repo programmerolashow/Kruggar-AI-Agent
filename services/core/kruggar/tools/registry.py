@@ -22,9 +22,10 @@ class ToolRegistry:
 
 def default_registry() -> ToolRegistry:
     from kruggar.tools.builtin_memory import MemoryForget, MemorySave, MemorySearch
+    from kruggar.tools.builtin_reminders import ReminderCancel, ReminderCreate, ReminderList
     from kruggar.tools.builtin_time import CurrentDateTime
 
     reg = ToolRegistry()
-    for t in (CurrentDateTime(), MemorySave(), MemorySearch(), MemoryForget()):
+    for t in (CurrentDateTime(), MemorySave(), MemorySearch(), MemoryForget(), ReminderCreate(), ReminderList(), ReminderCancel()):
         reg.register(t)
     return reg

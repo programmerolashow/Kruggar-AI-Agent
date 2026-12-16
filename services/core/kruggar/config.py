@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     step_up_ttl_seconds: int = 300
     cors_origins: list[str] = []
+    # Web Push (VAPID). Both keys unset: reminders still appear in open tabs, but nothing is pushed.
+    # Generate with: python -m kruggar.vapid
+    vapid_private_key: str | None = None
+    vapid_public_key: str | None = None
+    vapid_subject: str | None = None  # "mailto:you@example.com" or an https URL, sent to push services
+    # How often due reminders are swept. In worker mode the worker sweeps; inline the API does. 0 disables the inline loop.
+    reminder_sweep_seconds: float = 15
 
 
 @lru_cache
